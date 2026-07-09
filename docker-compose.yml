@@ -1,6 +1,7 @@
 services:
+
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:9.2.4
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
     container_name: elasticsearch
     restart: unless-stopped
 
@@ -13,10 +14,10 @@ services:
       xpack.security.http.ssl.enabled: "false"
       xpack.ml.enabled: "false"
 
-      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+      ES_JAVA_OPTS: ${ES_JAVA_OPTS}
 
     ports:
-      - "9200:9200"
+      - "${ELASTIC_PORT}:9200"
 
     volumes:
       - elasticsearch_data:/usr/share/elasticsearch/data
@@ -31,12 +32,12 @@ services:
       - backend
 
   kafka:
-    image: apache/kafka:3.9.1
+    image: apache/kafka:${KAFKA_VERSION}
     container_name: kafka
     restart: unless-stopped
 
     ports:
-      - "9093:9093"
+      - "${KAFKA_EXTERNAL_PORT}:9093"
 
     environment:
       KAFKA_NODE_ID: 1
@@ -50,7 +51,7 @@ services:
 
       KAFKA_ADVERTISED_LISTENERS: >
         PLAINTEXT://kafka:9092,
-        PLAINTEXT_HOST://localhost:9093
+        PLAINTEXT_HOST://${KAFKA_HOST}:9093
 
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: >
         PLAINTEXT:PLAINTEXT,
@@ -77,12 +78,12 @@ services:
       - backend
 
   kafka-ui:
-    image: ghcr.io/kafbat/kafka-ui:latest
+    image: ghcr.io/kafbat/kafka-ui:${KAFKA_UI_VERSION}
     container_name: kafka-ui
     restart: unless-stopped
 
     ports:
-      - "8085:8080"
+      - "${KAFKA_UI_PORT}:8080"
 
     environment:
       KAFKA_CLUSTERS_0_NAME: local
@@ -97,14 +98,14 @@ services:
       - backend
 
   redis:
-    image: redis:7-alpine
+    image: redis:${REDIS_VERSION}
     container_name: redis
     restart: unless-stopped
 
     command: redis-server --appendonly yes
 
     ports:
-      - "6379:6379"
+      - "${REDIS_PORT}:6379"
 
     volumes:
       - redis_data:/data
@@ -119,26 +120,33 @@ services:
       - backend
 
   sqlserver:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:${MSSQL_VERSION}
     container_name: sqlserver
     restart: unless-stopped
 
     environment:
       ACCEPT_EULA: "Y"
-      MSSQL_SA_PASSWORD: "YourStrongPassword123!"
-      MSSQL_PID: "Developer"
+      MSSQL_PID: ${MSSQL_PID}
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
 
     ports:
-      - "1433:1433"
+      - "${MSSQL_PORT}:1433"
 
     volumes:
       - mssql_data:/var/opt/mssql
+      - ./init.sql:/init.sql
+      - ./init-db.sh:/init-db.sh
+      - ./entrypoint-wrapper.sh:/entrypoint-wrapper.sh
+
+    entrypoint:
+      - /bin/bash
+      - /entrypoint-wrapper.sh
 
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "/opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P 'YourStrongPassword123!' -Q 'SELECT 1' || exit 1"
+          "/opt/mssql-tools/bin/sqlcmd -C -S localhost -U sa -P '${MSSQL_SA_PASSWORD}' -d master -Q 'SELECT 1' || exit 1"
         ]
       interval: 20s
       timeout: 10s
@@ -148,26 +156,76 @@ services:
       - backend
 
   postgres:
-    image: postgres:16-alpine
+    image: postgres:${POSTGRES_VERSION}
     container_name: postgres
     restart: unless-stopped
 
     environment:
-      POSTGRES_DB: taskday1_db
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres123
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
 
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT}:5432"
 
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
       interval: 10s
       timeout: 5s
       retries: 5
+
+    networks:
+      - backend
+
+  langflow:
+    image: langflowai/langflow:${LANGFLOW_VERSION}
+    container_name: langflow
+    restart: unless-stopped
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    environment:
+      LANGFLOW_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      LANGFLOW_CONFIG_DIR: /app/langflow
+
+    ports:
+      - "${LANGFLOW_PORT}:7860"
+
+    volumes:
+      - langflow_data:/app/langflow
+
+    networks:
+      - backend
+
+  mysql:
+    image: mysql:${MYSQL_VERSION}
+    container_name: mysql
+    restart: unless-stopped
+
+    command: --log-bin-trust-function-creators=1
+
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+
+    ports:
+      - "${MYSQL_PORT}:3306"
+
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p${MYSQL_ROOT_PASSWORD} --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
     networks:
       - backend
@@ -180,4 +238,3 @@ volumes:
   elasticsearch_data:
   redis_data:
   mssql_data:
-  postgres_data:
